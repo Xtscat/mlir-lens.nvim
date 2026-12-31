@@ -1,4 +1,7 @@
--- mlir-lens.nvim: MLIR Pass Diff, IR Decluttering & SSA Dataflow Reader for Neovim.
+-- mlir-lens.nvim: MLIR Pass Diff, IR Decluttering & Multi-GB Reader for Neovim.
+-- Keybindings are strictly user-controlled: no mappings are forced onto standalone
+-- `*.mlir` buffers by default, and all operations are exposed as commands and
+-- `require("mlir_lens").actions.*`.
 
 local conceal = require("mlir_lens.conceal")
 local ir_nav = require("mlir_lens.ir_nav")
@@ -11,7 +14,6 @@ local FT_AUGROUP = vim.api.nvim_create_augroup("MlirLensStandaloneMlir", { clear
 local BIGFILE_AUGROUP = vim.api.nvim_create_augroup("MlirLensBigFileIntercept", { clear = true })
 
 M.config = {
-  prefix = "<leader>m", -- Buffer-local prefix (never touches global mappings or other filetypes)
   sidebar_width = 40,
   default_mode = "clean", -- "clean" (strip loc noise) | "raw" (keep locs with conceal)
   raw_conceal = true, -- conceal inline/trailing loc(...) when in "raw" mode
@@ -22,7 +24,7 @@ M.config = {
   max_loc_signs = 20, -- suppress noisy gutter signs when a coarse loc expands to > N lines
   max_diff_lines = 50000, -- BigFile guard: skip auto ssa-diff if a pass still has > N lines after weight elision
   hide_unchanged = false, -- hide passes with no structural diff
-  attach_mlir_files = true, -- enable SSA underline, slicing & `<leader>mc` in normal `.mlir` buffers
+  attach_mlir_files = true, -- enable passive SSA cursor underline on standalone `*.mlir` buffers
   -- Large-file streaming & weight elision (handles 1-2 GB dumps purely in Neovim/Lua)
   auto_elide_big_mlir = true, -- intercept direct `nvim huge.mlir` (>= bigfile_bytes) via BufReadCmd
   bigfile_bytes = 5 * 1024 * 1024, -- 5 MB threshold for automatic weight elision on direct open
@@ -31,10 +33,145 @@ M.config = {
   max_resource_bytes = 4096, -- elide `{-# dialect_resources ... #-}` blocks larger than N bytes
   lru_max = 6, -- max number of passes kept in Lua memory in lazy mode
   cache_dir = nil, -- nil => `<dump_dir>/.mlir_lens_cache` (keeps LSP root_dir happy)
+
+  -- Keymaps are user-defined. Set `keymaps = false` to disable all built-in mappings,
+  -- or configure any action key under `sidebar`, `viewer`, and `standalone`.
+  -- By default, NO keymaps are added to standalone `*.mlir` buffers, and viewer/sidebar
+  -- only bind minimal panel navigation (`<CR>`, `q`, `<Esc>`).
+  keymaps = {
+    sidebar = {
+      select = "<CR>",
+      pin_base = "a",
+      filter_unchanged = "f",
+      reload = "r",
+      close = "q",
+    },
+    viewer = {
+      clear_slice = "<Esc>",
+      close = "q",
+    },
+    standalone = {},
+  },
 }
 
---- Attach standalone MLIR reading helpers to any normal `.mlir` buffer.
---- Strictly buffer-local so markdown or other filetypes using `<leader>m` are never affected.
+--- Helper to bind a single optional buffer-local keymap (`false` / `nil` skips).
+local function bind_opt(buf, lhs, rhs, desc)
+  if type(lhs) == "string" and lhs ~= "" then
+    vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
+  end
+end
+
+--- Public actions table usable in user keymaps, `lazy.nvim` `keys`, or commands.
+--- Works seamlessly in both `:MlirLens` viewer panes and standalone `*.mlir` buffers.
+M.actions = {
+  toggle_clean = function()
+    local session = ui.get_session()
+    local bufnr = vim.api.nvim_get_current_buf()
+    if session and (bufnr == session.left_buf or bufnr == session.right_buf or bufnr == session.sidebar_buf) then
+      ui.toggle_clean(session)
+      return
+    end
+    local next_state = not vim.b[bufnr].mlir_lens_hide_clutter
+    vim.b[bufnr].mlir_lens_hide_clutter = next_state
+    local winid = vim.api.nvim_get_current_win()
+    conceal.apply_type_conceal(bufnr, winid, next_state, {
+      min_type_len = M.config.type_min_len,
+      min_attr_len = M.config.attr_min_len,
+      hide_locs = true,
+    })
+    if next_state then
+      conceal.fold_definition_blocks(bufnr, winid)
+    end
+  end,
+
+  slice_forward = function()
+    ir_nav.toggle_slice(vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win(), "forward")
+  end,
+
+  slice_backward = function()
+    ir_nav.toggle_slice(vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win(), "backward")
+  end,
+
+  clear_slice = function()
+    local bufnr = vim.api.nvim_get_current_buf()
+    if ir_nav.has_active_slice(bufnr) then
+      ir_nav.clear_slice(bufnr)
+      vim.notify("mlir-lens: Cleared dataflow slice", vim.log.levels.INFO)
+    end
+    vim.cmd("nohlsearch")
+  end,
+
+  goto_def = function()
+    ir_nav.goto_def(vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win())
+  end,
+
+  next_use = function()
+    ir_nav.jump_use(vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win(), 1)
+  end,
+
+  prev_use = function()
+    ir_nav.jump_use(vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win(), -1)
+  end,
+
+  cycle_diff = function()
+    ui.cycle_diff()
+  end,
+
+  toggle_opposite_hl = function()
+    ui.toggle_opposite_highlight()
+  end,
+
+  toggle_loc_mode = function()
+    ui.toggle_loc_mode()
+  end,
+
+  toggle_sidebar = function()
+    ui.toggle_sidebar()
+  end,
+
+  next_pass = function()
+    ui.step_pass(1)
+  end,
+
+  prev_pass = function()
+    ui.step_pass(-1)
+  end,
+
+  next_hunk = function()
+    ui.jump_hunk(1)
+  end,
+
+  prev_hunk = function()
+    ui.jump_hunk(-1)
+  end,
+
+  jump_match = function()
+    ui.jump_match()
+  end,
+
+  next_match = function()
+    ui.cycle_match(1)
+  end,
+
+  prev_match = function()
+    ui.cycle_match(-1)
+  end,
+
+  peek_evolution = function()
+    ui.peek_evolution()
+  end,
+
+  reload = function()
+    ui.reload()
+  end,
+
+  close = function()
+    ui.close()
+  end,
+}
+
+--- Attach passive SSA highlighting and any user-configured `keymaps.standalone` mappings
+--- to a normal `*.mlir` buffer.
 ---@param bufnr integer
 local function attach_standalone_mlir(bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) or vim.b[bufnr].mlir_lens_managed or vim.b[bufnr].mlir_lens_standalone then
@@ -43,52 +180,16 @@ local function attach_standalone_mlir(bufnr)
   vim.b[bufnr].mlir_lens_standalone = true
   vim.b[bufnr].mlir_lens_hide_clutter = false
 
-  local p = M.config.prefix or "<leader>m"
-  local map = function(lhs, rhs, desc)
-    vim.keymap.set("n", lhs, rhs, { buffer = bufnr, silent = true, desc = desc })
+  local km = (M.config.keymaps ~= false and type(M.config.keymaps) == "table") and M.config.keymaps.standalone or nil
+  if type(km) == "table" then
+    bind_opt(bufnr, km.toggle_clean, M.actions.toggle_clean, "MLIR Lens: toggle clean conceal (types, attrs, locs)")
+    bind_opt(bufnr, km.slice_forward, M.actions.slice_forward, "MLIR Lens: forward dataflow slice (downward uses)")
+    bind_opt(bufnr, km.slice_backward, M.actions.slice_backward, "MLIR Lens: backward dataflow slice (upward producers)")
+    bind_opt(bufnr, km.clear_slice, M.actions.clear_slice, "MLIR Lens: clear dataflow slice and search highlight")
+    bind_opt(bufnr, km.goto_def, M.actions.goto_def, "MLIR Lens: go to SSA/symbol definition in scope")
+    bind_opt(bufnr, km.next_use, M.actions.next_use, "MLIR Lens: next SSA/symbol occurrence")
+    bind_opt(bufnr, km.prev_use, M.actions.prev_use, "MLIR Lens: previous SSA/symbol occurrence")
   end
-
-  map(p .. "c", function()
-    local next_state = not vim.b[bufnr].mlir_lens_hide_clutter
-    vim.b[bufnr].mlir_lens_hide_clutter = next_state
-    local winid = vim.api.nvim_get_current_win()
-    conceal.apply_type_conceal(bufnr, winid, next_state, {
-      min_type_len = M.config.type_min_len,
-      min_attr_len = M.config.attr_min_len,
-      hide_locs = true, -- also hide inline/trailing `loc(...)` in standalone `.mlir` files
-    })
-    if next_state then
-      conceal.fold_definition_blocks(bufnr, winid)
-    end
-  end, "MLIR: toggle clean conceal (types, attrs, locs)")
-
-  map("gD", function()
-    ir_nav.goto_def(bufnr, vim.api.nvim_get_current_win())
-  end, "MLIR: go to SSA/symbol definition in scope")
-
-  map("]u", function()
-    ir_nav.jump_use(bufnr, vim.api.nvim_get_current_win(), 1)
-  end, "MLIR: next SSA/symbol occurrence")
-
-  map("[u", function()
-    ir_nav.jump_use(bufnr, vim.api.nvim_get_current_win(), -1)
-  end, "MLIR: previous SSA/symbol occurrence")
-
-  map(p .. "s", function()
-    ir_nav.toggle_slice(bufnr, vim.api.nvim_get_current_win(), "forward")
-  end, "MLIR: forward dataflow slice (downward uses)")
-
-  map(p .. "S", function()
-    ir_nav.toggle_slice(bufnr, vim.api.nvim_get_current_win(), "backward")
-  end, "MLIR: backward dataflow slice (upward producers)")
-
-  map("<Esc>", function()
-    if ir_nav.has_active_slice(bufnr) then
-      ir_nav.clear_slice(bufnr)
-      vim.notify("mlir-lens: Cleared dataflow slice", vim.log.levels.INFO)
-    end
-    vim.cmd("nohlsearch")
-  end, "MLIR: clear dataflow slice and search highlight")
 
   vim.api.nvim_create_autocmd({ "CursorMoved", "BufEnter" }, {
     group = FT_AUGROUP,
@@ -131,20 +232,17 @@ local function handle_mlir_bufread(ev)
 
   local stat = vim.uv.fs_stat(fname)
   if not stat or stat.type ~= "file" then
-    -- Brand new file or unreadable path: leave empty editable buffer
     vim.bo[bufnr].filetype = "mlir"
     return
   end
 
   local threshold = M.config.bigfile_bytes or (5 * 1024 * 1024)
   if stat.size < threshold then
-    -- Normal small `.mlir` file: read verbatim preserving editability & filetype/LSP
     local old_ul = vim.bo[bufnr].undolevels
     vim.bo[bufnr].undolevels = -1
     vim.bo[bufnr].modifiable = true
     vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {})
     vim.cmd("silent keepalt 0read " .. vim.fn.fnameescape(fname))
-    -- `0read` pushes the initial empty line to the end; remove that trailing extra line
     local count = vim.api.nvim_buf_line_count(bufnr)
     if count > 1 then
       vim.api.nvim_buf_set_lines(bufnr, count - 1, count, false, {})
@@ -156,7 +254,6 @@ local function handle_mlir_bufread(ev)
     return
   end
 
-  -- Large `.mlir` file (>= threshold): stream-elide weights without loading raw file into RAM!
   local res, err = stream.read_slice_elided(fname, 0, stat.size, {
     max_dense_bytes = M.config.max_dense_bytes,
     max_resource_bytes = M.config.max_resource_bytes,
@@ -172,7 +269,6 @@ local function handle_mlir_bufread(ev)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, res.lines)
   vim.bo[bufnr].undolevels = old_ul
   vim.bo[bufnr].modified = false
-  -- Protect the original file on disk from accidental `:w` overwriting real weights
   vim.bo[bufnr].readonly = true
   vim.bo[bufnr].modifiable = false
   vim.bo[bufnr].swapfile = false
@@ -194,7 +290,13 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  opts = opts or {}
+  if opts.keymaps == false then
+    M.config = vim.tbl_deep_extend("force", M.config, opts)
+    M.config.keymaps = false
+  else
+    M.config = vim.tbl_deep_extend("force", M.config, opts)
+  end
   ui.setup_highlights()
 
   vim.api.nvim_clear_autocmds({ group = FT_AUGROUP })

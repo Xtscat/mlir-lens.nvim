@@ -707,118 +707,152 @@ local function jump_diff_hunk(session, side, delta)
   end
 end
 
---- Attach buffer-local keymaps and cursor autocmds to an IR comparison pane.
---- All toggle/action keys live under `session.prefix` (default `<leader>m`) so native
---- Vim motions like `t{char}` and other filetypes (e.g. markdown) are never touched.
+--- Helper to bind a single optional keymap from a user keymap table (`false` / `nil` skips).
+---@param buf integer
+---@param lhs string|false|nil
+---@param rhs function
+---@param desc string
+local function bind_opt(buf, lhs, rhs, desc)
+  if type(lhs) == "string" and lhs ~= "" then
+    vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
+  end
+end
+
+--- Determine which IR side (`"left"` or `"right"`) the current window belongs to.
+---@param session table
+---@return "left"|"right"
+local function current_side(session)
+  local win = vim.api.nvim_get_current_win()
+  if win == session.right_win then
+    return "right"
+  end
+  return "left"
+end
+
+--- Toggle clean conceal of types, attributes, and raw locs on both viewer panes.
+---@param session table|nil
+function M.toggle_clean(session)
+  session = session or active_session
+  if not session or session.closing then
+    return
+  end
+  session.hide_types = not session.hide_types
+  local clutter_opts = {
+    min_type_len = session.type_min_len,
+    min_attr_len = session.attr_min_len,
+    hide_locs = session.view_mode == "raw" and session.hide_types,
+  }
+  conceal.apply_type_conceal(session.left_buf, session.left_win, session.hide_types, clutter_opts)
+  conceal.apply_type_conceal(session.right_buf, session.right_win, session.hide_types, clutter_opts)
+  render_sidebar(session)
+end
+
+--- Cycle diff mode (`ssa` -> `raw` -> `off`) on the active viewer session.
+---@param session table|nil
+function M.cycle_diff(session)
+  session = session or active_session
+  if not session or session.closing then
+    return
+  end
+  cycle_diff_mode(session)
+  update_loc_tracking(session, current_side(session))
+end
+
+--- Toggle full-line opposite highlight on the active viewer session.
+---@param session table|nil
+function M.toggle_opposite_highlight(session)
+  session = session or active_session
+  if not session or session.closing then
+    return
+  end
+  session.loc_line_hl = not session.loc_line_hl
+  update_loc_tracking(session, current_side(session))
+end
+
+--- Toggle `clean` / `raw` loc display mode on the active viewer session.
+---@param session table|nil
+function M.toggle_loc_mode(session)
+  session = session or active_session
+  if not session or session.closing then
+    return
+  end
+  session.view_mode = session.view_mode == "clean" and "raw" or "clean"
+  M.render_pair(session)
+end
+
+--- Jump to matched Op / hunk in the opposite pass pane.
+function M.jump_match()
+  local session = active_session
+  if not session or session.closing then
+    return
+  end
+  jump_to_match(session, current_side(session))
+end
+
+--- Cycle matched Ops in the opposite pass pane (`delta = 1` or `-1`).
+---@param delta integer
+function M.cycle_match(delta)
+  local session = active_session
+  if not session or session.closing then
+    return
+  end
+  cycle_opposite_match(session, current_side(session), delta)
+end
+
+--- Open the focused Before/After Op evolution popup for the current line.
+function M.peek_evolution()
+  local session = active_session
+  if not session or session.closing then
+    return
+  end
+  peek_op_evolution(session, current_side(session))
+end
+
+--- Jump to next/previous structural diff hunk (`delta = 1` or `-1`).
+---@param delta integer
+function M.jump_hunk(delta)
+  local session = active_session
+  if not session or session.closing then
+    return
+  end
+  jump_diff_hunk(session, current_side(session), delta)
+end
+
+--- Attach user-configured buffer-local keymaps and cursor autocmds to an IR comparison pane.
 ---@param session table
 ---@param bufnr integer
 ---@param side "left"|"right"
 local function setup_ir_buffer_bindings(session, bufnr, side)
-  local p = session.prefix or "<leader>m"
-  local map = function(lhs, rhs, desc)
-    vim.keymap.set("n", lhs, rhs, { buffer = bufnr, silent = true, desc = desc })
+  local km = (session.keymaps ~= false and type(session.keymaps) == "table") and session.keymaps.viewer or nil
+  if type(km) == "table" then
+    local win_fn = function()
+      return side == "left" and session.left_win or session.right_win
+    end
+    bind_opt(bufnr, km.jump_match, function() jump_to_match(session, side) end, "MLIR Lens: jump to matched Op in opposite pass")
+    bind_opt(bufnr, km.next_match, function() cycle_opposite_match(session, side, 1) end, "MLIR Lens: next matched Op in opposite pass")
+    bind_opt(bufnr, km.prev_match, function() cycle_opposite_match(session, side, -1) end, "MLIR Lens: previous matched Op in opposite pass")
+    bind_opt(bufnr, km.peek_evolution, function() peek_op_evolution(session, side) end, "MLIR Lens: peek Op/hunk before/after evolution")
+    bind_opt(bufnr, km.next_pass, function() M.step_pass(1) end, "MLIR Lens: next pass pair")
+    bind_opt(bufnr, km.prev_pass, function() M.step_pass(-1) end, "MLIR Lens: previous pass pair")
+    bind_opt(bufnr, km.next_hunk, function() jump_diff_hunk(session, side, 1) end, "MLIR Lens: next diff hunk")
+    bind_opt(bufnr, km.prev_hunk, function() jump_diff_hunk(session, side, -1) end, "MLIR Lens: previous diff hunk")
+    bind_opt(bufnr, km.goto_def, function() ir_nav.goto_def(bufnr, win_fn()) end, "MLIR Lens: go to SSA/symbol definition in scope")
+    bind_opt(bufnr, km.next_use, function() ir_nav.jump_use(bufnr, win_fn(), 1) end, "MLIR Lens: next SSA/symbol occurrence")
+    bind_opt(bufnr, km.prev_use, function() ir_nav.jump_use(bufnr, win_fn(), -1) end, "MLIR Lens: previous SSA/symbol occurrence")
+    bind_opt(bufnr, km.cycle_diff, function() M.cycle_diff(session) end, "MLIR Lens: cycle diff mode (ssa / raw / off)")
+    bind_opt(bufnr, km.toggle_opposite_hl, function() M.toggle_opposite_highlight(session) end, "MLIR Lens: toggle full-line opposite highlight")
+    bind_opt(bufnr, km.toggle_clean, function() M.toggle_clean(session) end, "MLIR Lens: toggle clean conceal of types, attrs & locs")
+    bind_opt(bufnr, km.toggle_loc_mode, function() M.toggle_loc_mode(session) end, "MLIR Lens: toggle clean/raw loc mode")
+    bind_opt(bufnr, km.slice_forward, function() ir_nav.toggle_slice(bufnr, win_fn(), "forward") end, "MLIR Lens: forward dataflow slice (downward uses)")
+    bind_opt(bufnr, km.slice_backward, function() ir_nav.toggle_slice(bufnr, win_fn(), "backward") end, "MLIR Lens: backward dataflow slice (upward producers)")
+    bind_opt(bufnr, km.toggle_sidebar, function() M.toggle_sidebar(session) end, "MLIR Lens: toggle pass sidebar visibility")
+    bind_opt(bufnr, km.reload, function() M.reload() end, "MLIR Lens: reload dump")
+    bind_opt(bufnr, km.clear_slice, function()
+      ir_nav.clear_slice(bufnr)
+      vim.cmd("nohlsearch")
+    end, "MLIR Lens: clear dataflow slice and search highlight")
+    bind_opt(bufnr, km.close, function() M.close() end, "MLIR Lens: close viewer")
   end
-
-  map("gl", function()
-    jump_to_match(session, side)
-  end, "MLIR Lens: jump to matched Op in opposite pass")
-
-  map("]l", function()
-    cycle_opposite_match(session, side, 1)
-  end, "MLIR Lens: next matched Op in opposite pass")
-
-  map("[l", function()
-    cycle_opposite_match(session, side, -1)
-  end, "MLIR Lens: previous matched Op in opposite pass")
-
-  map("gp", function()
-    peek_op_evolution(session, side)
-  end, "MLIR Lens: peek Op/hunk before/after evolution")
-
-  map("]p", function()
-    M.step_pass(1)
-  end, "MLIR Lens: next pass pair")
-
-  map("[p", function()
-    M.step_pass(-1)
-  end, "MLIR Lens: previous pass pair")
-
-  map("]c", function()
-    jump_diff_hunk(session, side, 1)
-  end, "MLIR Lens: next diff hunk")
-
-  map("[c", function()
-    jump_diff_hunk(session, side, -1)
-  end, "MLIR Lens: previous diff hunk")
-
-  map("gD", function()
-    local winid = side == "left" and session.left_win or session.right_win
-    ir_nav.goto_def(bufnr, winid)
-  end, "MLIR Lens: go to SSA/symbol definition in scope")
-
-  map("]u", function()
-    local winid = side == "left" and session.left_win or session.right_win
-    ir_nav.jump_use(bufnr, winid, 1)
-  end, "MLIR Lens: next SSA/symbol occurrence")
-
-  map("[u", function()
-    local winid = side == "left" and session.left_win or session.right_win
-    ir_nav.jump_use(bufnr, winid, -1)
-  end, "MLIR Lens: previous SSA/symbol occurrence")
-
-  map(p .. "d", function()
-    cycle_diff_mode(session)
-    update_loc_tracking(session, side)
-  end, "MLIR Lens: cycle diff mode (ssa / raw / off)")
-
-  map(p .. "o", function()
-    session.loc_line_hl = not session.loc_line_hl
-    update_loc_tracking(session, side)
-  end, "MLIR Lens: toggle full-line opposite highlight")
-
-  map(p .. "c", function()
-    session.hide_types = not session.hide_types
-    local clutter_opts = {
-      min_type_len = session.type_min_len,
-      min_attr_len = session.attr_min_len,
-      hide_locs = session.view_mode == "raw" and session.hide_types,
-    }
-    conceal.apply_type_conceal(session.left_buf, session.left_win, session.hide_types, clutter_opts)
-    conceal.apply_type_conceal(session.right_buf, session.right_win, session.hide_types, clutter_opts)
-    render_sidebar(session)
-  end, "MLIR Lens: toggle clean conceal of types, attrs & locs")
-
-  map(p .. "l", function()
-    session.view_mode = session.view_mode == "clean" and "raw" or "clean"
-    M.render_pair(session)
-  end, "MLIR Lens: toggle clean/raw loc mode")
-
-  map(p .. "s", function()
-    local winid = side == "left" and session.left_win or session.right_win
-    ir_nav.toggle_slice(bufnr, winid, "forward")
-  end, "MLIR Lens: forward dataflow slice (downward uses)")
-
-  map(p .. "S", function()
-    local winid = side == "left" and session.left_win or session.right_win
-    ir_nav.toggle_slice(bufnr, winid, "backward")
-  end, "MLIR Lens: backward dataflow slice (upward producers)")
-
-  map(p .. "p", function()
-    M.toggle_sidebar(session)
-  end, "MLIR Lens: toggle pass sidebar visibility")
-
-  map(p .. "r", function()
-    M.reload()
-  end, "MLIR Lens: reload dump")
-
-  map("<Esc>", function()
-    ir_nav.clear_slice(bufnr)
-    vim.cmd("nohlsearch")
-  end, "MLIR Lens: clear dataflow slice and search highlight")
-
-  map("q", function()
-    M.close()
-  end, "MLIR Lens: close viewer")
 
   vim.api.nvim_create_autocmd({ "CursorMoved", "BufEnter" }, {
     group = AUGROUP,
@@ -988,15 +1022,16 @@ function M.step_pass(delta)
   M.render_pair(session)
 end
 
---- Configure sidebar keybindings.
+--- Configure user-provided sidebar keybindings.
 ---@param session table
 local function setup_sidebar_bindings(session)
-  local buf = session.sidebar_buf
-  local map = function(lhs, rhs, desc)
-    vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
+  local km = (session.keymaps ~= false and type(session.keymaps) == "table") and session.keymaps.sidebar or nil
+  if type(km) ~= "table" then
+    return
   end
+  local buf = session.sidebar_buf
 
-  map("<CR>", function()
+  bind_opt(buf, km.select, function()
     local entry = sidebar_pass_under_cursor(session)
     if not entry then
       return
@@ -1008,7 +1043,7 @@ local function setup_sidebar_bindings(session)
     M.render_pair(session)
   end, "MLIR Lens: compare selected pass")
 
-  map("a", function()
+  bind_opt(buf, km.pin_base, function()
     local entry = sidebar_pass_under_cursor(session)
     if not entry then
       return
@@ -1023,49 +1058,18 @@ local function setup_sidebar_bindings(session)
     M.render_pair(session)
   end, "MLIR Lens: pin/unpin base pass [A]")
 
-  local p = session.prefix or "<leader>m"
-  map("f", function()
+  bind_opt(buf, km.filter_unchanged, function()
     session.hide_unchanged = not session.hide_unchanged
     render_sidebar(session)
   end, "MLIR Lens: filter unchanged passes")
 
-  map(p .. "d", function()
-    cycle_diff_mode(session)
-  end, "MLIR Lens: cycle diff mode (ssa / raw / off)")
-
-  map(p .. "o", function()
-    session.loc_line_hl = not session.loc_line_hl
-    update_loc_tracking(session, "left")
-  end, "MLIR Lens: toggle full-line opposite highlight")
-
-  map(p .. "c", function()
-    session.hide_types = not session.hide_types
-    local clutter_opts = {
-      min_type_len = session.type_min_len,
-      min_attr_len = session.attr_min_len,
-      hide_locs = session.view_mode == "raw" and session.hide_types,
-    }
-    conceal.apply_type_conceal(session.left_buf, session.left_win, session.hide_types, clutter_opts)
-    conceal.apply_type_conceal(session.right_buf, session.right_win, session.hide_types, clutter_opts)
-    render_sidebar(session)
-  end, "MLIR Lens: toggle clean conceal of types, attrs & locs")
-
-  map(p .. "l", function()
-    session.view_mode = session.view_mode == "clean" and "raw" or "clean"
-    M.render_pair(session)
-  end, "MLIR Lens: toggle clean/raw loc mode")
-
-  map(p .. "p", function()
-    M.toggle_sidebar(session)
-  end, "MLIR Lens: toggle pass sidebar visibility")
-
-  map("r", function()
-    M.reload()
-  end, "MLIR Lens: reload dump")
-
-  map("q", function()
-    M.close()
-  end, "MLIR Lens: close viewer")
+  bind_opt(buf, km.cycle_diff, function() M.cycle_diff(session) end, "MLIR Lens: cycle diff mode (ssa / raw / off)")
+  bind_opt(buf, km.toggle_opposite_hl, function() M.toggle_opposite_highlight(session) end, "MLIR Lens: toggle full-line opposite highlight")
+  bind_opt(buf, km.toggle_clean, function() M.toggle_clean(session) end, "MLIR Lens: toggle clean conceal of types, attrs & locs")
+  bind_opt(buf, km.toggle_loc_mode, function() M.toggle_loc_mode(session) end, "MLIR Lens: toggle clean/raw loc mode")
+  bind_opt(buf, km.toggle_sidebar, function() M.toggle_sidebar(session) end, "MLIR Lens: toggle pass sidebar visibility")
+  bind_opt(buf, km.reload, function() M.reload() end, "MLIR Lens: reload dump")
+  bind_opt(buf, km.close, function() M.close() end, "MLIR Lens: close viewer")
 end
 
 --- Toggle the left Pass Sidebar window open or closed without losing state.
@@ -1238,7 +1242,7 @@ function M.open(path, config)
     left_idx = initial_left,
     right_idx = initial_right,
     pinned_left = false,
-    prefix = config.prefix or "<leader>m",
+    keymaps = config.keymaps,
     hide_unchanged = config.hide_unchanged == true,
     diff_mode = config.diff_mode or "ssa",
     loc_line_hl = config.loc_line_hl == true,

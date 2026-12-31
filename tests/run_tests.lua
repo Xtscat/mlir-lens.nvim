@@ -244,7 +244,11 @@ test("ui: viewer opens cleanly with zero stray listed buffers, sidebar toggle, b
 
   local listed_before = count_listed()
   local tmp_cache = vim.fn.tempname() .. "_cache"
-  mlir_lens.setup({ sidebar_width = 36, cache_dir = tmp_cache })
+  mlir_lens.setup({
+    sidebar_width = 36,
+    cache_dir = tmp_cache,
+    keymaps = { viewer = { toggle_clean = "Z" } },
+  })
   local session = mlir_lens.open(fixtures .. "/after_all.mlir")
   assert_true(session ~= nil)
   assert_eq(session.diff_mode, "ssa")
@@ -257,16 +261,16 @@ test("ui: viewer opens cleanly with zero stray listed buffers, sidebar toggle, b
   mlir_lens.toggle_sidebar()
   assert_true(session.sidebar_win ~= nil and vim.api.nvim_win_is_valid(session.sidebar_win))
 
-  -- Verify `tt` is not hijacked and `<leader>mc` is buffer-local
+  -- Verify zero unrequested keymaps when `keymaps = false` or custom keymaps
   assert_eq(vim.fn.maparg("tt", "n", false, true), {})
   local buf_maps = vim.api.nvim_buf_get_keymap(session.left_buf, "n")
-  local has_mc = false
+  local has_custom_clean = false
   for _, m in ipairs(buf_maps) do
-    if m.desc and m.desc:find("toggle clean conceal") then
-      has_mc = true
+    if m.lhs == "Z" and m.desc and m.desc:find("toggle clean conceal") then
+      has_custom_clean = true
     end
   end
-  assert_true(has_mc)
+  assert_true(has_custom_clean, "user-configured custom keymap should be bound")
 
   -- Verify debug-free cursor mapping on line 8 -> line 6
   vim.api.nvim_set_current_win(session.left_win)

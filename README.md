@@ -14,15 +14,15 @@ A lightweight, zero-dependency Neovim plugin for reading cluttered MLIR IR files
 * **Pass List Navigation & SSA-Renumbering-Tolerant Diff (`diff:ssa`)**
   * Supports single-file `--mlir-print-ir-after-all` / `--mlir-print-ir-before-all` dumps, `--mlir-print-ir-tree-dir` directories (sorted in true numeric execution order, including nested passes like `0_0_`, `1_1_`), and standalone `.mlir` files.
   * Default `diff:ssa` mode ignores mechanical SSA (`%7 -> %3`, `%alloc_6 -> %alloc_8`, `%c0_i64_2 -> %c0_i64`) and block label (`^bb0 -> ^bb1`) renumbering while keeping real, valid MLIR text in buffers so `mlir-lsp-server` attaches cleanly.
-  * Opens in a dedicated tabpage with zero stray buffers in your bufferline and a toggleable sidebar (`<leader>mp`).
-* **Smart IR Decluttering (`<leader>mc`)**
+  * Opens in a dedicated tabpage with zero stray buffers in your bufferline and a toggleable pass sidebar.
+* **Smart IR Decluttering**
   * Conceals verbose Op properties `<{...}>` (`<{…}>`), single-line attribute dictionaries `{...}` (`{…}`), long trailing Op type signatures ` : ...` (` : …`), long function/return types `-> ...`, parenthesized operand types, and `loc(...)` debug annotations while preserving short scalar types (`: i64`, `: f32`).
   * Uses `concealcursor = ""`: **moving the cursor onto any line automatically expands its full signature and attributes**; moving away folds them back.
 * **Standalone MLIR Reading Tools (Works Without LSP & With Custom Dialects)**
   * **Scope-aware SSA/Symbol underline**: Placing the cursor on `%val`, `#attr`, `!type`, `@sym`, or `^bb` underlines all Uses and highlights the Def strictly inside the enclosing `func.func` / kernel scope (never mixes `%0` across functions).
-  * **Def/Use jumps (`gD`, `]u`, `[u`)** that work even on out-of-tree custom dialects.
-  * **Forward / Backward Dataflow Slicing (`<leader>ms` / `<leader>mS`)**: Recursively traces downstream consumers or upstream producers and dims all unrelated ops in the function (`<Esc>` clears).
-* **Cross-Pass Op Evolution Tracking (`gl` / `]l` / `gp`)**
+  * **Def/Use jumps** that work even on out-of-tree custom dialects.
+  * **Forward / Backward Dataflow Slicing**: Recursively traces downstream consumers or upstream producers and dims all unrelated ops in the current function.
+* **Cross-Pass Op Evolution Tracking**
   * Works out of the box **without** `--mlir-print-debuginfo` via SSA-diff alignment and hunk mapping, and automatically leverages `#loc` / `fused[...]` / `callsite(...)` expansion when debuginfo is present.
 * **Multi-GB Dump & Automatic Weight Elision (Pure Neovim / Lua)**
   * Streams 1–2 GB+ dumps in chunks using `libuv` (`O(1)` memory) and elides giant `dense<...>`, `sparse<...>`, and `{-# dialect_resources ... #-}` weight blobs on the fly into valid MLIR (`dense_resource<__elided__>`).
@@ -45,10 +45,7 @@ A lightweight, zero-dependency Neovim plugin for reading cluttered MLIR IR files
   "Xtscat/mlir-lens.nvim",
   ft = { "mlir" },
   cmd = { "MlirLens", "MlirLensClose", "MlirLensReload", "MlirLensToggleSidebar" },
-  opts = {
-    -- All options shown below are defaults; omit `opts` to use defaults directly
-    prefix = "<leader>m", -- Buffer-local prefix (MLIR buffers only)
-  },
+  opts = {},
 }
 ```
 
@@ -80,54 +77,112 @@ require("mlir_lens").setup()
 
 ---
 
-## Usage & Commands
+## Commands & Lua Actions
 
-* `:MlirLens [path]` — Open an `--mlir-print-ir-after-all` file, an `--mlir-print-ir-tree-dir` folder, or a single `.mlir` file. When `[path]` is omitted, auto-detects the current dump buffer or `./ir_dumps`.
-* `:MlirLensToggleSidebar` — Hide or show the pass list sidebar.
-* `:MlirLensReload` — Reload the dump from disk while keeping your current pass selection.
-* `:MlirLensClose` — Close the viewer tab and clean up temporary cache files.
+All features are exposed as Neovim commands and as Lua functions under `require("mlir_lens").actions`, so you can call them directly or map them to whatever keys fit your personal workflow.
 
-Opening any regular `*.mlir` file directly also enables buffer-local reading tools (SSA underline, `<leader>mc` declutter, `<leader>ms`/`<leader>mS` dataflow slicing, `gD`/`]u`/`[u` jumps, and automatic weight elision for files `>= 5 MB`).
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `:MlirLens [path]` | Open an `--mlir-print-ir-after-all` dump, `--mlir-print-ir-tree-dir` folder, or single `.mlir` file (auto-detects current dump buffer or `./ir_dumps` if omitted) |
+| `:MlirLensClose` | Close the viewer tab and clean up temporary cache files |
+| `:MlirLensReload` | Reload the active dump from disk while keeping pass selection |
+| `:MlirLensToggleSidebar` | Hide or show the pass list sidebar |
+| `:MlirLensToggleClean` | Toggle IR declutter (long types, `<{...}>` / `{...}` attrs, `loc(...)`) |
+| `:MlirLensCycleDiff` | Cycle diff mode (`ssa` / `raw` / `off`) |
+| `:MlirLensSliceForward` | Toggle forward (downward) SSA dataflow slice |
+| `:MlirLensSliceBackward` | Toggle backward (upward) SSA dataflow slice |
+| `:MlirLensClearSlice` | Clear active dataflow slice |
+| `:MlirLensGotoDef` | Go to SSA / `#attr` / `@sym` / `^bb` definition in scope |
+| `:MlirLensPeek` | Open focused Before / After Op evolution popup |
+
+### Lua Actions (`require("mlir_lens").actions`)
+
+| Action | Scope | Description |
+| --- | --- | --- |
+| `toggle_clean()` | Both | Toggle declutter (types, attrs, locs); cursor line auto-expands |
+| `slice_forward()` | Both | Forward (downward) dataflow slice |
+| `slice_backward()` | Both | Backward (upward) dataflow slice |
+| `clear_slice()` | Both | Clear active dataflow slice |
+| `goto_def()` | Both | Go to SSA / symbol definition in scope |
+| `next_use()` / `prev_use()` | Both | Jump to next / previous occurrence in scope |
+| `next_hunk()` / `prev_hunk()` | Viewer | Jump to next / previous structural diff hunk |
+| `next_pass()` / `prev_pass()` | Viewer | Step to next / previous pass pair |
+| `jump_match()` | Viewer | Jump to matched Op or hunk in opposite pass |
+| `next_match()` / `prev_match()` | Viewer | Cycle matched Ops in opposite pass |
+| `peek_evolution()` | Viewer | Open Before / After Op evolution popup |
+| `cycle_diff()` | Viewer | Cycle diff mode (`ssa` / `raw` / `off`) |
+| `toggle_opposite_hl()` | Viewer | Toggle full-line opposite highlight |
+| `toggle_loc_mode()` | Viewer | Toggle `clean` / `raw` loc mode |
+| `toggle_sidebar()` | Viewer | Hide / show pass sidebar |
+| `reload()` / `close()` | Viewer | Reload dump / close viewer tab |
 
 ---
 
-## Keymaps
+## Customizing Keymaps
 
-All keymaps are **strictly buffer-local** to MLIR Lens / `*.mlir` buffers and will never conflict with global mappings or other filetypes (such as Markdown plugins using `<leader>m`). Change the prefix anytime via `setup({ prefix = "<localleader>m" })`.
+Keybindings are personal. **By default, `mlir-lens.nvim` adds zero keymaps to standalone `*.mlir` buffers** and only binds minimal panel controls inside its own viewer (`<CR>`, `a`, `f`, `r`, `q` in the sidebar; `<Esc>`, `q` in viewer panes).
 
-### Pass Sidebar
+You can:
+* Set `keymaps = false` to disable every built-in mapping and bind `require("mlir_lens").actions.*` yourself (e.g. via `vim.keymap.set` or `lazy.nvim` `keys`); or
+* Populate any subset of actions in `setup({ keymaps = { sidebar = ..., viewer = ..., standalone = ... } })` (setting any entry to `false` disables it).
 
-| Key | Action |
-| --- | --- |
-| `<CR>` | View `Prev vs Selected` (or pinned `[A] vs Selected`) |
-| `a` | Pin / unpin base pass `[A]` |
-| `f` | Toggle hiding unchanged `(nc)` passes |
-| `<leader>mp` | Hide / show sidebar |
-| `<leader>md` | Cycle diff mode (`ssa` / `raw` vimdiff / `off`) |
-| `<leader>mc` | Toggle clean conceal (types, attrs, locs) |
-| `<leader>mo` | Toggle full-line opposite highlight |
-| `<leader>ml` | Toggle `clean` / `raw` loc mode |
-| `r` | Reload dump from disk |
-| `q` | Close viewer tab |
+Below is a **purely optional example** showing the available action names — replace the key strings with whatever you prefer:
 
-### Left / Right IR Panes & Standalone `*.mlir` Files
-
-| Key | Scope | Action |
-| --- | --- | --- |
-| `<leader>mc` | Both | Toggle declutter (types, `<{...}>` / `{...}` attrs, `loc(...)`); cursor line auto-expands |
-| `<leader>ms` / `<leader>mS` | Both | Forward (downward) / backward (upward) dataflow slice (`<Esc>` clears) |
-| `gD` | Both | Go to SSA / `#attr` / `@sym` / `^bb` definition in scope |
-| `]u` / `[u` | Both | Jump to next / previous occurrence of SSA / symbol in scope |
-| `]c` / `[c` | Viewer | Jump to next / previous structural diff hunk |
-| `]p` / `[p` | Viewer | Step to next / previous pass pair |
-| `gl` / `]l` / `[l` | Viewer | Jump to / cycle matched Op or hunk in opposite pass |
-| `gp` | Viewer | Open focused Before / After Op evolution popup |
-| `<leader>md` | Viewer | Cycle diff mode (`ssa` / `raw` / `off`) |
-| `<leader>mo` | Viewer | Toggle full-line opposite highlight |
-| `<leader>ml` | Viewer | Toggle `clean` / `raw` loc mode |
-| `<leader>mp` | Viewer | Hide / show pass sidebar |
-| `<leader>mr` | Viewer | Reload dump from disk |
-| `q` | Viewer | Close viewer tab |
+```lua
+require("mlir_lens").setup({
+  keymaps = {
+    -- Keys active inside the pass sidebar
+    sidebar = {
+      select = "<CR>",
+      pin_base = "a",
+      filter_unchanged = "f",
+      cycle_diff = "<leader>md",
+      toggle_clean = "<leader>mc",
+      toggle_opposite_hl = "<leader>mo",
+      toggle_loc_mode = "<leader>ml",
+      toggle_sidebar = "<leader>mp",
+      reload = "r",
+      close = "q",
+    },
+    -- Keys active inside `:MlirLens` left/right IR panes
+    viewer = {
+      toggle_clean = "<leader>mc",
+      slice_forward = "<leader>ms",
+      slice_backward = "<leader>mS",
+      clear_slice = "<Esc>",
+      goto_def = "gD",
+      next_use = "]u",
+      prev_use = "[u",
+      next_hunk = "]c",
+      prev_hunk = "[c",
+      next_pass = "]p",
+      prev_pass = "[p",
+      jump_match = "gl",
+      next_match = "]l",
+      prev_match = "[l",
+      peek_evolution = "gp",
+      cycle_diff = "<leader>md",
+      toggle_opposite_hl = "<leader>mo",
+      toggle_loc_mode = "<leader>ml",
+      toggle_sidebar = "<leader>mp",
+      reload = "<leader>mr",
+      close = "q",
+    },
+    -- Keys active when opening regular `*.mlir` files directly (empty by default)
+    standalone = {
+      toggle_clean = "<leader>mc",
+      slice_forward = "<leader>ms",
+      slice_backward = "<leader>mS",
+      clear_slice = "<Esc>",
+      goto_def = "gD",
+      next_use = "]u",
+      prev_use = "[u",
+    },
+  },
+})
+```
 
 ---
 
@@ -135,27 +190,29 @@ All keymaps are **strictly buffer-local** to MLIR Lens / `*.mlir` buffers and wi
 
 ```lua
 require("mlir_lens").setup({
-  prefix = "<leader>m",            -- Buffer-local prefix (mlir buffers only)
   sidebar_width = 40,
-  default_mode = "clean",          -- "clean" (strip loc noise) | "raw" (keep locs with conceal)
-  raw_conceal = true,              -- Conceal inline/trailing loc(...) in "raw" mode
-  hide_types = true,               -- Enable declutter by default inside `:MlirLens`
-  type_min_len = 12,               -- Keep short scalar types (`: i64`, `: f32`) visible
-  attr_min_len = 12,               -- Min chars inside `<{...}>` / `{...}` before concealing
-  diff_mode = "ssa",               -- "ssa" (anti-renumbering) | "raw" (vimdiff) | "off"
-  max_loc_signs = 20,              -- Suppress gutter signs if a coarse loc expands to > N lines
-  max_diff_lines = 50000,          -- BigFile guard: skip auto ssa-diff above N lines
+  default_mode = "clean",             -- "clean" (strip loc noise) | "raw" (keep locs with conceal)
+  raw_conceal = true,                 -- Conceal inline/trailing loc(...) in "raw" mode
+  hide_types = true,                  -- Enable declutter by default inside `:MlirLens`
+  type_min_len = 12,                  -- Keep short scalar types (`: i64`, `: f32`) visible
+  attr_min_len = 12,                  -- Min chars inside `<{...}>` / `{...}` before concealing
+  diff_mode = "ssa",                  -- "ssa" (anti-renumbering) | "raw" (vimdiff) | "off"
+  max_loc_signs = 20,                 -- Suppress gutter signs if a coarse loc expands to > N lines
+  max_diff_lines = 50000,             -- BigFile guard: skip auto ssa-diff above N lines
   hide_unchanged = false,
-  attach_mlir_files = true,        -- Enable reading tools on standalone `*.mlir` buffers
+  attach_mlir_files = true,           -- Passive SSA underline on standalone `*.mlir` buffers
 
   -- Multi-GB streaming & weight elision
-  auto_elide_big_mlir = true,      -- Intercept direct `nvim huge.mlir` (>= bigfile_bytes) via BufReadCmd
-  bigfile_bytes = 5 * 1024 * 1024, -- 5 MB threshold for direct-open auto elision
+  auto_elide_big_mlir = true,         -- Intercept direct `nvim huge.mlir` (>= bigfile_bytes) via BufReadCmd
+  bigfile_bytes = 5 * 1024 * 1024,    -- 5 MB threshold for direct-open auto elision
   eager_diff_limit = 5 * 1024 * 1024, -- Above 5 MB, `:MlirLens` switches to lazy streaming
-  max_dense_bytes = 256,           -- Elide `dense<...>` / `sparse<...>` payloads larger than N bytes
-  max_resource_bytes = 4096,       -- Elide `{-# dialect_resources ... #-}` blocks larger than N bytes
-  lru_max = 6,                     -- Max passes kept in Lua memory in lazy mode
-  cache_dir = nil,                 -- nil => `<dump_dir>/.mlir_lens_cache` (keeps LSP root_dir happy)
+  max_dense_bytes = 256,              -- Elide `dense<...>` / `sparse<...>` payloads larger than N bytes
+  max_resource_bytes = 4096,          -- Elide `{-# dialect_resources ... #-}` blocks larger than N bytes
+  lru_max = 6,                        -- Max passes kept in Lua memory in lazy mode
+  cache_dir = nil,                    -- nil => `<dump_dir>/.mlir_lens_cache` (keeps LSP root_dir happy)
+
+  -- Set `keymaps = false` to disable all built-in mappings
+  keymaps = { ... },
 })
 ```
 

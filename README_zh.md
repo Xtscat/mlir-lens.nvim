@@ -14,15 +14,15 @@
 * **Pass 列表导航 + 抗 SSA 编号漂移 Diff（`diff:ssa`）**
   * 同时支持单文件 `--mlir-print-ir-after-all` / `--mlir-print-ir-before-all`、`--mlir-print-ir-tree-dir` 目录（按真实数字执行顺序排序，完美兼容 `0_0_`、`1_1_` 等嵌套 Pass）以及单个 `.mlir` 文件。
   * 默认 `diff:ssa` 模式自动忽略机械性的 SSA 编号顺延（`%7 -> %3`、`%alloc_6 -> %alloc_8`、`%c0_i64_2 -> %c0_i64`）与块标签重编号（`^bb0 -> ^bb1`），**同时在 buffer 中保留 100% 合法的原始 MLIR 文本**，让 `mlir-lsp-server` 无缝工作。
-  * 在独立 Tabpage 中打开，**0 多余空 buffer 污染 bufferline**，左侧 Pass 列表可一键隐藏/展开（`<leader>mp`）。
-* **全维度 IR 降噪（`<leader>mc`）**
+  * 在独立 Tabpage 中打开，**0 多余空 buffer 污染 bufferline**，左侧 Pass 列表支持按需隐藏/展开。
+* **全维度 IR 降噪**
   * 自动将冗长的 Op 属性块 `<{...}>`（`<{…}>`）、单行属性字典 `{...}`（`{…}`）、Op 尾部类型签名 ` : ...`（` : …`）、函数/Op 返回类型 `-> ...`、括号内操作数长类型以及 `loc(...)` 隐藏收起，同时保留 `: i64`、`: f32` 等超短标量类型。
   * 采用 `concealcursor = ""`：**光标移到哪一行，那一行的完整类型与属性立刻自动展开**；光标移走又自动收起。
 * **不依赖 LSP 的 IR 阅读增强（通吃自定义方言）**
   * **作用域感知 SSA / Symbol 下划线高亮**：光标停在 `%val`、`#attr`、`!type`、`@sym`、`^bb` 上时，严格在当前 `func.func` / kernel 作用域内给所有 Use 加下划线、给 Def 加粗淡底色区分（绝不跨函数混标 `%0`）。
-  * **Def / Use 跳转（`gD`、`]u`、`[u`）**：即使没有自定义方言的 LSP 也能准确跳转。
-  * **正向 / 反向数据流切片（`<leader>ms` / `<leader>mS`）**：递归追踪下游消费者或上游生产者链，将同函数内无关的几十上百行 IR 一键压暗变灰（按 `<Esc>` 退出切片）。
-* **跨 Pass Op 演化追踪（`gl` / `]l` / `gp`）**
+  * **Def / Use 跳转**：即使没有自定义方言的 LSP 也能准确跳转。
+  * **正向 / 反向数据流切片**：递归追踪下游消费者或上游生产者链，将同函数内无关的几十上百行 IR 一键压暗变灰。
+* **跨 Pass Op 演化追踪**
   * **不加 `--mlir-print-debuginfo` 也能开箱即用**：默认利用 `diff:ssa` 的行对齐与 Hunk 映射精准跳转对侧对应 Op 或弹窗对比；若 dump 带有 debuginfo，则自动展开 `#loc` / `fused[...]` / `callsite(...)` 辅助跨 Pass 追踪。
 * **1~2 GB 超大文件流式读取 & 自动裁权重（纯 Neovim / Lua 实现）**
   * 基于 `libuv` 分块流式扫描建索引（`O(1)` 内存），按需加载 Pass 时在内存中流式将巨型 `dense<...>` / `sparse<...>` / `{-# dialect_resources ... #-}` 权重裁剪为标准合法的 `dense_resource<__elided__>`。
@@ -45,10 +45,7 @@
   "Xtscat/mlir-lens.nvim",
   ft = { "mlir" },
   cmd = { "MlirLens", "MlirLensClose", "MlirLensReload", "MlirLensToggleSidebar" },
-  opts = {
-    -- 以下为默认值，可按需覆盖
-    prefix = "<leader>m", -- 严格 buffer-local（仅在 MLIR buffer 生效）
-  },
+  opts = {},
 }
 ```
 
@@ -80,54 +77,112 @@ require("mlir_lens").setup()
 
 ---
 
-## 用法与命令
+## 命令与 Lua Actions
 
-* `:MlirLens [path]` — 打开 `--mlir-print-ir-after-all` 单文件、`--mlir-print-ir-tree-dir` 目录，或单个 `.mlir` 文件。省略 `[path]` 时自动检测当前 dump buffer 或 `./ir_dumps`。
-* `:MlirLensToggleSidebar` — 隐藏或展开左侧 Pass 列表栏。
-* `:MlirLensReload` — 从磁盘热重载最新 dump，保持当前选中的 Pass。
-* `:MlirLensClose` — 关闭查看器 Tab 并自动清理临时缓存文件。
+所有功能都暴露为 Neovim 用户命令和 `require("mlir_lens").actions.*` Lua 函数，你可以直接通过命令调用，或按自己的习惯绑定到任意快捷键。
 
-直接打开任意普通 `*.mlir` 文件时，也会自动启用 buffer-local 的阅读增强（SSA 作用域下划线、`<leader>mc` 一键降噪、`<leader>ms`/`<leader>mS` 数据流切片、`gD`/`]u`/`[u` 跳转，以及对 `>= 5 MB` 大文件的自动只读裁权重秒开）。
+### 命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `:MlirLens [path]` | 打开 `--mlir-print-ir-after-all` 单文件、`--mlir-print-ir-tree-dir` 目录，或单个 `.mlir` 文件（省略时自动检测当前 dump buffer 或 `./ir_dumps`） |
+| `:MlirLensClose` | 关闭查看器 Tab 并清理临时缓存文件 |
+| `:MlirLensReload` | 从磁盘热重载最新 dump，保持当前选中的 Pass |
+| `:MlirLensToggleSidebar` | 隐藏或展开左侧 Pass 列表栏 |
+| `:MlirLensToggleClean` | 开关 IR 降噪（隐藏长类型、属性 `<{...}>`/`{...}`、`loc(...)`） |
+| `:MlirLensCycleDiff` | 循环切换 Diff 模式（`ssa` / `raw` / `off`） |
+| `:MlirLensSliceForward` | 开关正向（向下）SSA 数据流切片 |
+| `:MlirLensSliceBackward` | 开关反向（向上）SSA 数据流切片 |
+| `:MlirLensClearSlice` | 清除当前激活的数据流切片 |
+| `:MlirLensGotoDef` | 跳转到同作用域内 SSA / `#attr` / `@sym` / `^bb` 的定义处 |
+| `:MlirLensPeek` | 弹出聚焦的 Before / After Op 演化对照浮窗 |
+
+### Lua Actions（`require("mlir_lens").actions`）
+
+| Action | 适用范围 | 说明 |
+| --- | --- | --- |
+| `toggle_clean()` | 通用 | 开关降噪（类型、属性、`loc`）；光标行自动展开 |
+| `slice_forward()` | 通用 | 正向（向下）数据流切片 |
+| `slice_backward()` | 通用 | 反向（向上）数据流切片 |
+| `clear_slice()` | 通用 | 清除数据流切片 |
+| `goto_def()` | 通用 | 跳转到同作用域内 SSA / Symbol 定义 |
+| `next_use()` / `prev_use()` | 通用 | 在同作用域内所有出现处间跳转 |
+| `next_hunk()` / `prev_hunk()` | 查看器 | 跳转到下一个 / 上一个结构化 Diff Hunk |
+| `next_pass()` / `prev_pass()` | 查看器 | 步进到下一组 / 上一组 Pass |
+| `jump_match()` | 查看器 | 跳转到对侧对应的 Op 或 Hunk |
+| `next_match()` / `prev_match()` | 查看器 | 在对侧匹配的多个 Op 间循环 |
+| `peek_evolution()` | 查看器 | 弹出 Before / After Op 演化对照浮窗 |
+| `cycle_diff()` | 查看器 | 循环切换 Diff 模式（`ssa` / `raw` / `off`） |
+| `toggle_opposite_hl()` | 查看器 | 开关对侧整行高亮 |
+| `toggle_loc_mode()` | 查看器 | 切换 `clean` / `raw` loc 模式 |
+| `toggle_sidebar()` | 查看器 | 隐藏 / 展开左侧 Pass 列表 |
+| `reload()` / `close()` | 查看器 | 热重载 / 关闭查看器 Tab |
 
 ---
 
-## 快捷键一览
+## 自定义快捷键
 
-所有快捷键均为 **buffer-local**（仅绑定在 MLIR Lens 和 `*.mlir` buffer 内），绝不占用全局键位、不抢占 Vim 原生 `t{char}`，也不会影响 Markdown 等其他文件类型中可能存在的 `<leader>m` 映射。前缀可通过 `setup({ prefix = "<localleader>m" })` 自由修改。
+按键绑定完全是私人习惯。**默认情况下，`mlir-lens.nvim` 不会在普通 `*.mlir` buffer 中添加任何按键映射**，仅在插件自身的只读查看器面板里绑定了最基础的导航键（Sidebar 的 `<CR>`/`a`/`f`/`r`/`q`，查看器窗格的 `<Esc>`/`q`）。
 
-### 左侧 Pass 列表（Sidebar）
+你可以：
+* 传入 `keymaps = false` 彻底关闭所有内置映射，完全通过自己的 `vim.keymap.set` 或 `lazy.nvim` `keys` 绑定 `require("mlir_lens").actions.*`；或者
+* 在 `setup({ keymaps = { sidebar = ..., viewer = ..., standalone = ... } })` 中按需为任意 action 指定自己顺手的键位（任意一项设为 `false` 即可禁用）。
 
-| 快捷键 | 功能 |
-| --- | --- |
-| `<CR>` | 对比选中 Pass（默认 `Prev vs Curr`，若已固定 `[A]` 则为 `A vs Curr`） |
-| `a` | 固定 / 取消固定基准 Pass `[A]` |
-| `f` | 过滤 / 显示无变更 `(nc)` 的 Pass |
-| `<leader>mp` | 隐藏 / 展开左侧 Pass 列表 |
-| `<leader>md` | 循环切换 Diff 模式（`ssa` 抗漂移 / `raw` 原生 vimdiff / `off` 关闭） |
-| `<leader>mc` | 开关降噪（隐藏长类型、属性块、`loc`） |
-| `<leader>mo` | 开关对侧整行高亮 |
-| `<leader>ml` | 切换 `clean` / `raw` loc 显示模式 |
-| `r` | 从磁盘热重载 |
-| `q` | 关闭查看器 Tab |
+以下**仅作配置格式参考示例**，请按个人习惯自由替换按键：
 
-### 左右 IR 对比区 & 独立打开的 `*.mlir` 文件
-
-| 快捷键 | 生效范围 | 功能 |
-| --- | --- | --- |
-| `<leader>mc` | 通用 | 开关降噪（长类型、属性 `<{...}>`/`{...}`、`loc(...)`）；光标所在行自动展开 |
-| `<leader>ms` / `<leader>mS` | 通用 | 正向（向下）/ 反向（向上）数据流切片（按 `<Esc>` 退出） |
-| `gD` | 通用 | 跳转到同作用域内 SSA / `#attr` / `@sym` / `^bb` 的定义处 |
-| `]u` / `[u` | 通用 | 在同作用域内 SSA / Symbol 的所有出现处之间循环跳转 |
-| `]c` / `[c` | 查看器 | 跳转到下一个 / 上一个结构化 Diff Hunk |
-| `]p` / `[p` | 查看器 | 步进到下一组 / 上一组 Pass |
-| `gl` / `]l` / `[l` | 查看器 | 跳转到 / 循环浏览对侧对应的 Op 或 Hunk |
-| `gp` | 查看器 | 弹出聚焦的 Before / After Op 演化对照浮窗 |
-| `<leader>md` | 查看器 | 循环切换 Diff 模式（`ssa` / `raw` / `off`） |
-| `<leader>mo` | 查看器 | 开关对侧整行高亮 |
-| `<leader>ml` | 查看器 | 切换 `clean` / `raw` loc 模式 |
-| `<leader>mp` | 查看器 | 隐藏 / 展开左侧 Pass 列表 |
-| `<leader>mr` | 查看器 | 从磁盘热重载 |
-| `q` | 查看器 | 关闭查看器 Tab |
+```lua
+require("mlir_lens").setup({
+  keymaps = {
+    -- 左侧 Pass 列表面板内的 buffer-local 键位
+    sidebar = {
+      select = "<CR>",
+      pin_base = "a",
+      filter_unchanged = "f",
+      cycle_diff = "<leader>md",
+      toggle_clean = "<leader>mc",
+      toggle_opposite_hl = "<leader>mo",
+      toggle_loc_mode = "<leader>ml",
+      toggle_sidebar = "<leader>mp",
+      reload = "r",
+      close = "q",
+    },
+    -- `:MlirLens` 左右对比窗格内的 buffer-local 键位
+    viewer = {
+      toggle_clean = "<leader>mc",
+      slice_forward = "<leader>ms",
+      slice_backward = "<leader>mS",
+      clear_slice = "<Esc>",
+      goto_def = "gD",
+      next_use = "]u",
+      prev_use = "[u",
+      next_hunk = "]c",
+      prev_hunk = "[c",
+      next_pass = "]p",
+      prev_pass = "[p",
+      jump_match = "gl",
+      next_match = "]l",
+      prev_match = "[l",
+      peek_evolution = "gp",
+      cycle_diff = "<leader>md",
+      toggle_opposite_hl = "<leader>mo",
+      toggle_loc_mode = "<leader>ml",
+      toggle_sidebar = "<leader>mp",
+      reload = "<leader>mr",
+      close = "q",
+    },
+    -- 直接打开普通 `*.mlir` 文件时的 buffer-local 键位（默认为空表 `{}`）
+    standalone = {
+      toggle_clean = "<leader>mc",
+      slice_forward = "<leader>ms",
+      slice_backward = "<leader>mS",
+      clear_slice = "<Esc>",
+      goto_def = "gD",
+      next_use = "]u",
+      prev_use = "[u",
+    },
+  },
+})
+```
 
 ---
 
@@ -135,7 +190,6 @@ require("mlir_lens").setup()
 
 ```lua
 require("mlir_lens").setup({
-  prefix = "<leader>m",               -- Buffer-local 快捷键前缀（仅 MLIR buffer 生效）
   sidebar_width = 40,
   default_mode = "clean",             -- "clean"（剥离 loc 噪声）| "raw"（保留原文 + conceal）
   raw_conceal = true,                 -- raw 模式下是否用 conceal 隐藏 loc(...)
@@ -146,7 +200,7 @@ require("mlir_lens").setup({
   max_loc_signs = 20,                 -- 单个粗粒度 loc 对侧超过 N 行时不刷满屏符号
   max_diff_lines = 50000,             -- 大文件熔断保护：单 Pass 超过 N 行时跳过自动 ssa-diff
   hide_unchanged = false,
-  attach_mlir_files = true,           -- 为单独打开的 `*.mlir` 文件自动挂载阅读工具
+  attach_mlir_files = true,           -- 为单独打开的 `*.mlir` 文件启用无侵入的 SSA 光标下划线
 
   -- 1~2 GB 超大文件流式处理与权重裁剪
   auto_elide_big_mlir = true,         -- 通过 BufReadCmd 拦截直接打开的超大 `*.mlir`
@@ -156,6 +210,9 @@ require("mlir_lens").setup({
   max_resource_bytes = 4096,          -- 超过 N 字节的 `{-# dialect_resources ... #-}` 自动裁剪
   lru_max = 6,                        -- 懒加载模式下 Lua 内存中最多常驻的 Pass 数量
   cache_dir = nil,                    -- nil => `<dump_dir>/.mlir_lens_cache`（确保命中项目 LSP root_dir）
+
+  -- 设为 `false` 可彻底关闭所有内置键位
+  keymaps = { ... },
 })
 ```
 
