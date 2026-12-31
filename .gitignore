@@ -1,0 +1,4 @@
+.mlir_lens_cache/
+*.log
+.DS_Store
+doc/tags

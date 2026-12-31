@@ -1,0 +1,126 @@
+*mlir-lens.txt*  MLIR Pass Diff, IR Decluttering & Multi-GB Reader for Neovim
+
+==============================================================================
+CONTENTS                                                   *mlir-lens-contents*
+
+    1. Introduction ........................... |mlir-lens-intro|
+    2. Commands ............................... |mlir-lens-commands|
+    3. Configuration .......................... |mlir-lens-config|
+    4. Keymaps ................................ |mlir-lens-keymaps|
+    5. Large Files & Weight Elision ........... |mlir-lens-bigfiles|
+    6. LSP Setup .............................. |mlir-lens-lsp|
+
+==============================================================================
+1. INTRODUCTION                                               *mlir-lens-intro*
+
+`mlir-lens.nvim` is a zero-dependency Neovim plugin for reading MLIR IR files
+and inspecting pass-by-pass transformations:
+
+- Pass list navigation and SSA-renumbering-tolerant side-by-side diff
+- Live IR decluttering (long types, `<{...}>` / `{...}` attrs, `loc(...)`)
+  where moving the cursor onto any line automatically expands it
+- Scope-aware SSA/symbol underline highlighting and forward/backward dataflow
+  slicing (works without LSP, including custom dialects)
+- Streaming O(1)-memory indexer and weight elider for 1-2 GB+ dumps
+
+==============================================================================
+2. COMMANDS                                                *mlir-lens-commands*
+
+:MlirLens [path]                                                    *:MlirLens*
+    Open an MLIR `--mlir-print-ir-after-all` dump file, a `--mlir-print-ir-tree-dir`
+    directory, or a standalone `.mlir` file in a dedicated tabpage.
+    When [path] is omitted, inspects the current buffer or `./ir_dumps`.
+
+:MlirLensClose                                                 *:MlirLensClose*
+    Close the active MLIR Lens tabpage and remove temporary cache files.
+
+:MlirLensReload                                               *:MlirLensReload*
+    Reload the active dump source from disk while keeping pass selection.
+
+:MlirLensToggleSidebar                                 *:MlirLensToggleSidebar*
+    Hide or show the left pass-list sidebar.
+
+==============================================================================
+3. CONFIGURATION                                             *mlir-lens-config*
+
+Call `require("mlir_lens").setup(opts)` with any of these defaults: >lua
+    require("mlir_lens").setup({
+      prefix = "<leader>m",            -- Buffer-local prefix (mlir buffers only)
+      sidebar_width = 40,
+      default_mode = "clean",          -- "clean" | "raw"
+      raw_conceal = true,
+      hide_types = true,               -- Default declutter in viewer
+      type_min_len = 12,
+      attr_min_len = 12,
+      diff_mode = "ssa",               -- "ssa" | "raw" | "off"
+      max_loc_signs = 20,
+      max_diff_lines = 50000,
+      hide_unchanged = false,
+      attach_mlir_files = true,        -- Enhance standalone *.mlir buffers
+      auto_elide_big_mlir = true,      -- BufReadCmd weight elision for huge *.mlir
+      bigfile_bytes = 5 * 1024 * 1024, -- 5 MB
+      eager_diff_limit = 5 * 1024 * 1024,
+      max_dense_bytes = 256,
+      max_resource_bytes = 4096,
+      lru_max = 6,
+      cache_dir = nil,
+    })
+<
+
+==============================================================================
+4. KEYMAPS                                                  *mlir-lens-keymaps*
+
+All keymaps are strictly buffer-local to MLIR Lens / `*.mlir` buffers and
+never affect other filetypes.
+
+Sidebar:
+  `<CR>`         Compare selected pass (`Prev vs Curr` or pinned `[A] vs Curr`)
+  `a`            Pin / unpin base pass `[A]`
+  `f`            Toggle hiding unchanged `(nc)` passes
+  `<leader>mp`   Hide / show sidebar
+  `<leader>md`   Cycle diff mode (`ssa` / `raw` / `off`)
+  `<leader>mc`   Toggle declutter (types, attrs, locs)
+  `<leader>mo`   Toggle full-line opposite highlight
+  `<leader>ml`   Toggle `clean` / `raw` loc mode
+  `r` / `q`      Reload / close viewer
+
+IR Panes & Standalone `*.mlir` Files:
+  `<leader>mc`   Toggle declutter (types, attrs, locs); cursor line expands
+  `<leader>ms`   Forward (downward) dataflow slice (`<Esc>` clears)
+  `<leader>mS`   Backward (upward) dataflow slice (`<Esc>` clears)
+  `gD`           Go to SSA / `#attr` / `@sym` / `^bb` definition in scope
+  `]u` / `[u`    Next / previous occurrence of SSA / symbol in scope
+
+IR Panes (Viewer only):
+  `]c` / `[c`    Next / previous structural diff hunk
+  `]p` / `[p`    Next / previous pass pair
+  `gl`           Jump to matched Op or hunk in opposite pass
+  `]l` / `[l`    Cycle matched Ops in opposite pass
+  `gp`           Open focused Before/After Op evolution popup
+  `<leader>md`   Cycle diff mode (`ssa` / `raw` / `off`)
+  `<leader>mo`   Toggle full-line opposite highlight
+  `<leader>ml`   Toggle `clean` / `raw` loc mode
+  `<leader>mp`   Hide / show pass sidebar
+  `<leader>mr`   Reload dump from disk
+  `q`            Close viewer tab
+
+==============================================================================
+5. LARGE FILES & WEIGHT ELISION                            *mlir-lens-bigfiles*
+
+When compiler scripts dump 1-2 GB IR files containing raw tensor weights:
+- `:MlirLens` indexes pass boundaries in 4 MB streaming chunks (O(1) memory)
+  and lazily loads only viewed passes while eliding large `dense<...>`,
+  `sparse<...>`, and `{-# dialect_resources ... #-}` payloads into valid MLIR
+  (`dense_resource<__elided__>`).
+- Direct opens of `*.mlir` files >= `bigfile_bytes` (default 5 MB) are
+  intercepted via `BufReadCmd` and opened readonly with weights elided.
+
+==============================================================================
+6. LSP SETUP                                                    *mlir-lens-lsp*
+
+Displayed passes are materialized into `.mlir` cache files next to the dump
+source so `mlir-lsp-server` (or a custom project LSP binary registering your
+out-of-tree dialects) attaches automatically. See README.md for CMake/C++
+examples.
+
+vim:tw=78:ts=8:ft=help:norl:
